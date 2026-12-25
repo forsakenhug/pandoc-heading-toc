@@ -1,0 +1,77 @@
+-- Pandoc 3.15 writer wrapper for LaTeX fragments.
+local function bounds(s)
+  local at = s:match("^\\[a-z]+()%[")
+  if not at then return end
+  local braces, i = 0, at + 1
+  while i <= #s do
+    local c = s:sub(i, i)
+    if c == "\\" then i = i + 1
+    elseif c == "{" then braces = braces + 1
+    elseif c == "}" then braces = braces - 1
+    elseif c == "]" and braces == 0 and s:sub(i + 1, i + 1) == "{" then
+      return at, i
+    end
+    i = i + 1
+  end
+end
+
+function Writer(doc, opts)
+  if opts.template or opts.number_sections then
+    error("heading-toc.lua only supports fragments without --number-sections")
+  end
+  local latex = pandoc.write(doc, "latex", opts)
+  local raw = false
+  doc:walk({RawBlock = function() raw = true end})
+  if raw then return latex end
+  local patches = {}
+  local function render(h)
+    return pandoc.write(pandoc.Pandoc({h}, doc.meta), "latex", opts):gsub("%s+$", "")
+  end
+  for _, h in ipairs(doc.blocks) do
+    if h.t == "Header" and #h.classes == 0 then
+      local changed, unsupported = false, false
+      local clean = pandoc.Plain(h.content):walk({
+        Span = function(span)
+          if span.identifier ~= "" then changed = true; return span.content end
+        end,
+        Note = function() changed = true; return {} end,
+        Image = function() unsupported = true end,
+        RawInline = function() unsupported = true end,
+        Link = function() unsupported = true end,
+      }).content
+      if changed and not unsupported and #clean > 0 then
+        local base = render(h)
+        local a, b = latex:find(base, 1, true)
+        if a and (a == 1 or latex:sub(a-1,a-1) == "\n")
+          and (b == #latex or latex:sub(b+1,b+1) == "\n") and not latex:find(base, b+1, true) then
+          local i, j = bounds(base)
+          if not i then
+            i = base:match("^\\[a-z]+(){")
+            j = i and (i - 1)
+          end
+          -- An empty anchor asks Pandoc to generate an optional title without adding visible text.
+          clean:insert(pandoc.Span({}, pandoc.Attr("heading-toc-placeholder")))
+          local probe = render(pandoc.Header(h.level, clean, h.attr))
+          local p, q = bounds(probe)
+          if i and p then
+            local short = probe:sub(p + 1, q - 1):match("^%s*(.-)%s*$")
+            if short ~= "" and not short:find("[", 1, true) and not short:find("]", 1, true) then
+              patches[a] = {first = a+i-1, last = a+j-1, value = "[" .. short .. "]"}
+            end
+          end
+        end
+      end
+    end
+  end
+  local ordered = {}
+  for _, p in pairs(patches) do ordered[#ordered+1] = p end
+  table.sort(ordered, function(a,b) return a.first > b.first end)
+  local limit = #latex + 1
+  for _, p in ipairs(ordered) do
+    if p.last < limit then
+      latex = latex:sub(1, p.first-1) .. p.value .. latex:sub(p.last+1)
+      limit = p.first
+    end
+  end
+  return latex
+end
