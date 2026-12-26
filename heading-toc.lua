@@ -2,14 +2,22 @@
 local function bounds(s)
   local at = s:match("^\\[a-z]+()%[")
   if not at then return end
-  local braces, i = 0, at + 1
+  local braces, square, nested, i = 0, 1, false, at + 1
   while i <= #s do
     local c = s:sub(i, i)
     if c == "\\" then i = i + 1
     elseif c == "{" then braces = braces + 1
-    elseif c == "}" then braces = braces - 1
-    elseif c == "]" and braces == 0 and s:sub(i + 1, i + 1) == "{" then
-      return at, i
+    elseif c == "}" then
+      braces = braces - 1
+      if braces < 0 then return end
+    elseif c == "[" and braces == 0 then
+      square, nested = square + 1, true
+    elseif c == "]" and braces == 0 then
+      square = square - 1
+      if square == 0 then
+        if s:sub(i + 1, i + 1) == "{" then return at, i, nested end
+        return
+      end
     end
     i = i + 1
   end
@@ -29,34 +37,40 @@ function Writer(doc, opts)
   end
   for _, h in ipairs(doc.blocks) do
     if h.t == "Header" and #h.classes == 0 then
-      local changed, unsupported = false, false
+      local changed, unsupported, raw_inline = false, false, false
       local clean = pandoc.Plain(h.content):walk({
         Span = function(span)
           if span.identifier ~= "" then changed = true; return span.content end
         end,
         Note = function() changed = true; return {} end,
         Image = function() unsupported = true end,
-        RawInline = function() unsupported = true end,
+        RawInline = function() raw_inline, unsupported = true, true end,
         Link = function() unsupported = true end,
       }).content
-      if changed and not unsupported and #clean > 0 then
+      if not raw_inline then
         local base = render(h)
         local a, b = latex:find(base, 1, true)
         if a and (a == 1 or latex:sub(a-1,a-1) == "\n")
           and (b == #latex or latex:sub(b+1,b+1) == "\n") and not latex:find(base, b+1, true) then
-          local i, j = bounds(base)
-          if not i then
-            i = base:match("^\\[a-z]+(){")
-            j = i and (i - 1)
-          end
-          -- An empty anchor asks Pandoc to generate an optional title without adding visible text.
-          clean:insert(pandoc.Span({}, pandoc.Attr("heading-toc-placeholder")))
-          local probe = render(pandoc.Header(h.level, clean, h.attr))
-          local p, q = bounds(probe)
-          if i and p then
-            local short = probe:sub(p + 1, q - 1):match("^%s*(.-)%s*$")
-            if short ~= "" and not short:find("[", 1, true) and not short:find("]", 1, true) then
-              patches[a] = {first = a+i-1, last = a+j-1, value = "[" .. short .. "]"}
+          local i, j, nested = bounds(base)
+          if nested then
+            -- Group an emitted short title so TeX ignores its inner brackets.
+            patches[a] = {first = a+i-1, last = a+j-1,
+              value = "[{" .. base:sub(i+1, j-1) .. "}]"}
+          elseif changed and not unsupported and #clean > 0 then
+            if not i then
+              i = base:match("^\\[a-z]+(){")
+              j = i and (i - 1)
+            end
+            -- An empty anchor asks Pandoc to generate an optional title without adding visible text.
+            clean:insert(pandoc.Span({}, pandoc.Attr("heading-toc-placeholder")))
+            local probe = render(pandoc.Header(h.level, clean, h.attr))
+            local p, q = bounds(probe)
+            if i and p then
+              local short = probe:sub(p + 1, q - 1):match("^%s*(.-)%s*$")
+              if short ~= "" and not short:find("[", 1, true) and not short:find("]", 1, true) then
+                patches[a] = {first = a+i-1, last = a+j-1, value = "[" .. short .. "]"}
+              end
             end
           end
         end
