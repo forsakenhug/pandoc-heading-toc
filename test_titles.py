@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -47,6 +48,45 @@ class TestHeadingTitles(unittest.TestCase):
         baseline = render(src, "latex")
         self.assertIn(r"\texttt{list{[}2{]}}", baseline)
         self.assertEqual(render(src, "./heading-toc.lua"), baseline)
+
+    def test_referenced_heading_span_gets_matching_label(self):
+        src = "# One [two]{#here} three\n\nSee [two](#here).\n"
+        baseline = render(src, "latex")
+        fixed = render(src, "./heading-toc.lua")
+        self.assertIn(r"\hyperref[here]{two}", baseline)
+        self.assertNotIn(r"\label{here}", baseline)
+        self.assertIn(r"\protect\hypertarget{here}{}\label{here}{two}", fixed)
+        self.assertIn(r"\hyperref[here]{two}", fixed)
+        self.assertEqual(fixed, baseline.replace(r"\section[One three]", r"\section[One two three]").replace(
+            r"\protect\hypertarget{here}{}", r"\protect\hypertarget{here}{}\label{here}", 1))
+
+    def test_no_new_heading_label_when_already_defined(self):
+        src = "# One [two]{#same} three\n\n[Body]{#same}. See [two](#same).\n"
+        self.assertEqual(render(src, "./heading-toc.lua").count(r"\label{same}"), 1)
+
+    def test_no_new_heading_label_when_target_is_ambiguous(self):
+        src = "# One [two]{#same}\n\n# Three [four]{#same}\n\nSee [two](#same).\n"
+        self.assertNotIn(r"\label{same}", render(src, "./heading-toc.lua"))
+
+    @unittest.skipUnless(os.environ.get("TECTONIC"), "set TECTONIC with a cached bundle for PDF QA")
+    def test_pdf_link_resolves_to_section_on_previous_page(self):
+        source = "# Start\n\nBREAKPAGE\n\n# One [two]{#here} three\n\nBREAKPAGE\n\nSee [two](#here).\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, writer in (("baseline", "latex"), ("fixed", "./heading-toc.lua")):
+                fragment = render(source, writer).replace("BREAKPAGE", r"\newpage")
+                tex = Path(tmp) / (name + ".tex")
+                tex.write_text("\\documentclass{article}\n\\usepackage{hyperref}\n"
+                               "\\begin{document}\n" + fragment + "\n\\end{document}\n",
+                               encoding="utf-8")
+                subprocess.run([os.environ["TECTONIC"], "-C", "-k", "--keep-logs", "--untrusted",
+                                str(tex)], cwd=tmp, check=True, capture_output=True)
+            baseline = (Path(tmp) / "baseline.log").read_text(encoding="utf-8")
+            fixed = (Path(tmp) / "fixed.log").read_text(encoding="utf-8")
+            aux = (Path(tmp) / "fixed.aux").read_text(encoding="utf-8")
+            self.assertIn("Hyper reference `here' on page 3 undefined", baseline)
+            self.assertNotIn("undefined references", fixed)
+            self.assertIn(r"\newlabel{here}{{2}{2}{One two three}{section.2}", aux)
+            self.assertTrue((Path(tmp) / "fixed.pdf").read_bytes().startswith(b"%PDF-"))
 
     def test_raw_block_untouched(self):
         source = "# One [two]{#here} three\n\n```{=latex}\n\\clearpage\n```\n"

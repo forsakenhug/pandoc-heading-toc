@@ -38,9 +38,14 @@ function Writer(doc, opts)
   for _, h in ipairs(doc.blocks) do
     if h.t == "Header" and #h.classes == 0 then
       local changed, unsupported, raw_inline = false, false, false
+      local span_ids = {}
       local clean = pandoc.Plain(h.content):walk({
         Span = function(span)
-          if span.identifier ~= "" then changed = true; return span.content end
+          if span.identifier ~= "" then
+            span_ids[span.identifier] = true
+            changed = true
+            return span.content
+          end
         end,
         Note = function() changed = true; return {} end,
         Image = function() unsupported = true end,
@@ -52,6 +57,19 @@ function Writer(doc, opts)
         local a, b = latex:find(base, 1, true)
         if a and (a == 1 or latex:sub(a-1,a-1) == "\n")
           and (b == #latex or latex:sub(b+1,b+1) == "\n") and not latex:find(base, b+1, true) then
+          for id in pairs(span_ids) do
+            if id:match("^[A-Za-z0-9:_-]+$") then
+              local target = "\\hypertarget{" .. id .. "}{}"
+              local label = "\\label{" .. id .. "}"
+              local first, last = latex:find(target, 1, true)
+              local link = "\\hyperref[" .. id .. "]{"
+              if first and first >= a and last <= b
+                and not latex:find(target, last+1, true)
+                and not latex:find(label, 1, true) and latex:find(link, 1, true) then
+                patches[first] = {first = first, last = last, value = target .. label}
+              end
+            end
+          end
           local i, j, nested = bounds(base)
           if nested then
             -- Group an emitted short title so TeX ignores its inner brackets.
